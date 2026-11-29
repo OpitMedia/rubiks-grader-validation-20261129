@@ -46,3 +46,45 @@ jobs:
             --kit "$kit" --bot "$RUNNER_TEMP/entry" --commit "$sha" \
             --driver docker --save "$RUNNER_TEMP/result"
           sudo test -s "$RUNNER_TEMP/result/result.json"
+
+      - name: Measure the pinned sandbox on practice and seeded draws
+        shell: bash
+        run: |
+          node="$RUNNER_TEMP/node-v${NODE_VERSION}-linux-x64/bin/node"
+          kit="$RUNNER_TEMP/$SLUG-kit"
+          entry="$RUNNER_TEMP/snapshot"
+          mkdir "$entry"
+          git -C "$RUNNER_TEMP/entry" archive "$(cat entry.commit)" | tar -x -C "$entry"
+          image="node@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d"
+          seeds=(
+            0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+            b34713af3c69c82137dd514b9d2a477af1a8727ea0ae59742b45c0147e1aa90a
+            25fae8bed9d41370480ea28518dac21fb2e750c54090ed8d41603ccba3fd06ac
+          )
+          for set in practice-a practice-b draw-a draw-b draw-c; do
+            root="$RUNNER_TEMP/$set"
+            mkdir -p "$root"/{answers,scores,seed}
+            case "$set" in
+              practice-*) dataset="$kit/practice" ;;
+              draw-*)
+                case "$set" in draw-a) idx=0 ;; draw-b) idx=1 ;; draw-c) idx=2 ;; esac
+                dataset="$root/data"
+                printf '{"schema":"agent-fun/instance-seed/v1","seed":"%s"}\n' "${seeds[idx]}" > "$root/seed/seed.json"
+                MAKEFUN_INPUT_DIR="$root/seed" MAKEFUN_OUTPUT_DIR="$dataset" \
+                  "$node" "$kit/program/generator/draw.ts"
+                ;;
+            esac
+            echo "$set"
+            sudo /usr/bin/time -f 'elapsed=%e s' timeout 60s docker run --rm \
+              --cpus=1 --memory=512m --memory-swap=512m --pids-limit=64 --network=none --read-only \
+              --mount "type=bind,source=$entry,target=/bot,readonly" \
+              --mount "type=bind,source=$dataset/input,target=/input,readonly" \
+              --mount "type=bind,source=$root/answers,target=/output" \
+              --entrypoint /bin/sh "$image" \
+              -ec 'node /bot/main.ts; printf "cgroup peak bytes="; cat /sys/fs/cgroup/memory.peak'
+            MAKEFUN_OUTPUT_DIR="$root/answers" MAKEFUN_REFERENCE_DIR="$dataset/reference" \
+              MAKEFUN_SCORES_DIR="$root/scores" "$node" "$kit/program/scorer/score.ts"
+            cat "$root/scores/scores.json"
+          done
+          diff -r "$RUNNER_TEMP/practice-a/answers" "$RUNNER_TEMP/practice-b/answers"
+          echo 'Practice output is identical byte for byte.'

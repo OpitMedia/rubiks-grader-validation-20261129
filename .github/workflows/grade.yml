@@ -1,0 +1,48 @@
+name: Official Make.fun Docker validation
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  grade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SLUG: rubiks-cube-solver-01-run-20261129
+      NODE_VERSION: 26.13.1
+    steps:
+      - name: Fetch the public workflow files and official tools
+        shell: bash
+        run: |
+          git init .
+          git fetch --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          archive="node-v${NODE_VERSION}-linux-x64.tar.gz"
+          origin="https://nodejs.org/dist/v${NODE_VERSION}"
+          curl --fail --silent --show-error --location "$origin/$archive" -o "$RUNNER_TEMP/$archive"
+          curl --fail --silent --show-error --location "$origin/SHASUMS256.txt" -o "$RUNNER_TEMP/node-shasums.txt"
+          cd "$RUNNER_TEMP"
+          grep "  $archive\$" node-shasums.txt | sha256sum --check -
+          tar -xf "$archive"
+          curl --fail --silent --show-error --location "https://make.fun/c/$SLUG/kit" -o kit.tar.gz
+          tar -xf kit.tar.gz
+
+      - name: Grade the exact commit in the pinned Make.fun image
+        shell: bash
+        env:
+          BUNDLE_PASSWORD: ${{ secrets.BUNDLE_PASSWORD }}
+        run: |
+          bundle="$RUNNER_TEMP/entry.bundle"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:BUNDLE_PASSWORD -in entry.bundle.enc -out "$bundle"
+          unset BUNDLE_PASSWORD
+          printf '%s  %s\n' "$(cat bundle.sha256)" "$bundle" | sha256sum --check -
+          git clone "$bundle" "$RUNNER_TEMP/entry"
+          sha="$(cat entry.commit)"
+          git -C "$RUNNER_TEMP/entry" cat-file -e "$sha^{commit}"
+          node="$RUNNER_TEMP/node-v${NODE_VERSION}-linux-x64/bin/node"
+          kit="$RUNNER_TEMP/$SLUG-kit"
+          sudo "$node" "$kit/cli/makefun.mjs" grade-local \
+            --kit "$kit" --bot "$RUNNER_TEMP/entry" --commit "$sha" \
+            --driver docker --save "$RUNNER_TEMP/result"
+          sudo test -s "$RUNNER_TEMP/result/result.json"

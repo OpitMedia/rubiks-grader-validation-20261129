@@ -1,5 +1,11 @@
 name: Official Make.fun Docker validation
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      grade_only:
+        description: Run the official practice grader without supplemental seeded measurements
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -48,6 +54,7 @@ jobs:
           sudo test -s "$RUNNER_TEMP/result/result.json"
 
       - name: Measure the pinned sandbox on practice and seeded draws
+        if: ${{ !inputs.grade_only }}
         shell: bash
         run: |
           node="$RUNNER_TEMP/node-v${NODE_VERSION}-linux-x64/bin/node"
